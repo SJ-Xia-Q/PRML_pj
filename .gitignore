@@ -1,0 +1,8 @@
+data/
+models/
+exp_data_augmented/
+qwen2.5-med-qa/
+exp_data_filtered/
+exp_lora_minimal/
+exp_neftune/
+results/

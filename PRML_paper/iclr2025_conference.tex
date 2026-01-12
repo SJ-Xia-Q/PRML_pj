@@ -1,0 +1,232 @@
+\documentclass{article} % For LaTeX2e
+\usepackage{iclr2025_conference,times}
+
+% Optional math commands from https://github.com/goodfeli/dlbook_notation.
+\input{math_commands.tex}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+
+\title{Optimizing General-Purpose LLMs for Medical QA: A Comparative Study of Fine-Tuning Strategies on Qwen2.5 and Gemma-2}
+
+% Authors must not appear in the submitted version. They should be hidden
+% as long as the \iclrfinalcopy macro remains commented out below.
+% Non-anonymous submissions will be rejected without review.
+
+\author{Xia Shengjun\\
+Major in Computer Science\\
+Fudan University\\
+\texttt{22300240015@m.fudan.edu.cn}
+}
+
+% The \author macro works with any number of authors. There are two commands
+% used to separate the names and addresses of multiple authors: \And and \AND.
+%
+% Using \And between authors leaves it to \LaTeX{} to determine where to break
+% the lines. Using \AND forces a linebreak at that point. So, if \LaTeX{}
+% puts 3 of 4 authors names on the first line, and the last on the second
+% line, try using \AND instead of \And before the third author name.
+
+\newcommand{\fix}{\marginpar{FIX}}
+\newcommand{\new}{\marginpar{NEW}}
+
+\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
+\begin{document}
+
+
+\maketitle
+
+\begin{abstract}
+General-purpose Large Language Models (LLMs) demonstrate impressive capabilities but often lack domain-specific accuracy in high-stakes fields like medicine. Training medical models from scratch is computationally expensive and data-intensive. In this paper, we explore the efficacy of Parameter-Efficient Fine-Tuning (PEFT), specifically Low-Rank Adaptation (LoRA), to adapt state-of-the-art general instruction-tuned models (Qwen2.5-7B-Instruct and Gemma-2-9b-it) for Medical Question Answering (QA). We utilize the MedQuad dataset and compare several fine-tuning strategies, including Data Augmentation, Data Filtering, and Noisy Embedding Fine-Tuning (NEFTune). Our results demonstrate that fine-tuning general-purpose models significantly outperforms domain-specific benchmarks: our best-performing model, Qwen2.5-7B fine-tuned with standard SFT, achieves a ROUGE-1 score of \textbf{0.5168}, surpassing the medical-specific BioMistral-7B baseline of 0.2971 by +21.9 points. Furthermore, we identify that NEFTune acts as an effective regularizer for the Gemma-2 architecture, boosting its performance by approximately 3.5 ROUGE-1 points. These findings suggest that adapting high-quality general-purpose models via efficient fine-tuning is a superior and cost-effective strategy for medical QA compared to relying on specialized base models or extensive pre-training.
+\end{abstract}
+
+\section{Introduction}
+
+The proliferation of Large Language Models (LLMs) has revolutionized information retrieval and interaction. However, in specialized domains such as healthcare, the ``hallucination'' of facts and lack of specific domain knowledge in general-purpose models pose significant risks. Medical Question Answering (QA) requires high precision, safety, and a specific professional tone. A generic model might explain what a disease \textit{is}, but fail to provide actionable, structured advice in a manner consistent with clinical guidelines.
+
+Existing solutions often fall into two categories: closed-source proprietary models (e.g., GPT-4, Med-PaLM) which are expensive and raise privacy concerns, or open-source medical models (e.g., BioMistral, PMC-LLaMA) which are typically obtained through continued pre-training on massive medical corpora. This latter approach demands substantial computational resources (often hundreds of GPUs), placing it beyond the reach of academic researchers or small institutions. Furthermore, ``Base'' medical models often lack the conversational fluency (instruction following) required for user-facing applications, necessitating further alignment steps.
+
+This work investigates a more accessible alternative: \textbf{Can we achieve state-of-the-art medical QA performance on consumer-grade hardware by efficiently fine-tuning general-purpose ``Instruct'' models?} We hypothesize that modern instruction-tuned models (like Qwen2.5 is the latest series of Qwen large language models. and Gemma-2) possess strong underlying reasoning capabilities and only require lightweight domain adaptation to excel in medical tasks. Unlike training from scratch, this approach leverages the ``Alignment Tax'' already paid by the base model creators, allowing us to focus solely on domain styling and knowledge injection.
+
+Our contributions are as follows:
+\begin{itemize}
+    \item We conduct a systematic comparison of fine-tuning strategies (Standard, Augmented, Filtered, NEFTune, Minimal LoRA) on two leading open-source architectures (Qwen and Gemma).
+    \item We demonstrate that low-resource fine-tuning (using LoRA on 17k examples) of general models significantly outperforms a dedicated medical base model (BioMistral-7B).
+    \item We provide empirical evidence that Noisy Embedding Fine-Tuning (NEFTune) significantly benefits the Gemma-2 architecture, acting as a crucial regularizer for smaller datasets.
+    \item We detail a reproducible pipeline that achieves professional-grade medical QA performance using a single RTX 4090 GPU in under 2 hours of training.
+\end{itemize}
+
+\section{Related Work}
+
+\subsection{Large Language Models in Healthcare}
+The application of Natural Language Processing (NLP) in healthcare has witnessed a paradigm shift from specialized discriminative models to general-purpose generative models. Early approaches relied on domain-specific BERT variants, such as BioBERT \citep{lee2020biobert} and ClinicalBERT, which excelled at classification and Named Entity Recognition (NER) but lacked generation capabilities.
+
+The advent of Large Language Models (LLMs) introduced the capability to generate coherent, context-aware medical advice. Proprietary models like Med-PaLM 2 \citep{singhal2023large} have demonstrated performance approaching broad physician-level competence on USMLE style questions. However, these models remain inaccessible for public deployment due to privacy regulations (HIPAA/GDPR) and cost. Conversely, the open-source community has focused on ``Continued Pre-training'', where general models (like LLaMA or Mistral) are trained on massive biomedical corpora (PubMed, MIMIC-III) to create models like PMC-LLaMA and BioMistral \citep{labrak2024biomistral}. While effective, this process is computationally expensive. Our work investigates an alternative path: skipping the expensive pre-training phase and relying on the latent medical knowledge of state-of-the-art ``Instruct'' models \citep{qwen25,gemma2team2024gemma} through efficient fine-tuning.
+
+\subsection{Parameter-Efficient Fine-Tuning (PEFT)}
+As model sizes grow to billions of parameters, full fine-tuning becomes impractical for most academic and clinical settings. Parameter-Efficient Fine-Tuning (PEFT) methods address this by updating only a small subset of parameters. Low-Rank Adaptation (LoRA) \citep{hu2021lora} postulates that the change in weights during adaptation has a low ``intrinsic rank''. By injecting trainable rank decomposition matrices into the Transformer layers while freezing the pre-trained weights, LoRA reduces the number of trainable parameters by up to 10,000$\times$ and GPU memory requirements by 3$\times$.
+This efficiency is critical for our objective of democratizing medical AI. It enables the fine-tuning of 7B and 9B parameter models on consumer-grade hardware (e.g., a single NVIDIA RTX 4090), making advanced medical deployment feasible for local clinics and hospitals without massive infrastructure.
+
+\subsection{Instruction Tuning and Regularization}
+Instruction tuning aligns a pre-trained model to follow user intent. The quality of instruction data is often more critical than quantity. \cite{zhou2023lima} (LIMA) suggested that a handful of high-quality examples can be sufficient for alignment. In the medical domain, however, the challenge is not just formatting, but preventing hallucinations.
+To address overfitting on small specialized datasets, Noisy Embedding Fine-Tuning (NEFTune) \citep{jain2023neftune} was proposed. By adding uniform random noise to the embedding vectors during the forward pass of fine-tuning, NEFTune prevents the model from over-relying on specific token correlations in the training set. We empirically analyze the impact of this regularization specifically for medical QA, a domain where robustness is paramount.
+
+\section{Methodology}
+
+\subsection{Dataset Preparation}
+We utilize the \textbf{MedQuad} dataset \citep{benabacha2019medquad}, a high-quality collection of medical question-answer pairs sourced from reputable National Institutes of Health (NIH) websites. The dataset inherently covers a wide range of diseases, drugs, and medical conditions.
+After initial cleaning (removing empty entries), our base dataset consists of 16,407 QA pairs.
+We formatted the data into the standard ChatML structure (using \texttt{<|im\_start|>} tokens) to ensure compatibility with modern instruct models. We implemented three distinct data engineering strategies to rigorously test the ``Data Quality vs. Quantity'' hypothesis:
+
+\begin{enumerate}
+    \item \textbf{Standard:} Uses the full dataset with a static system prompt: \textit{``You are a helpful medical assistant...''}. This serves as our control group.
+    
+    \item \textbf{Augmented (System Prompt Diversity):} Rather than artificially generating synthetic questions, we focused on ``Persona Augmentation''. During training, each sample is dynamically assigned one of four distinct system prompts:
+    \begin{itemize}
+        \item \textit{``You are a helpful medical assistant...''}
+        \item \textit{``You are an experienced doctor interacting with a patient...''}
+        \item \textit{``You are a medical knowledge base. Explain complex concepts...''}
+        \item \textit{``As a specialized healthcare consultant, analyze...''}
+    \end{itemize}
+    This technique forces the model to generalize its medical knowledge across different tones (empathetic, academic, directive) without reducing the factual content.
+    
+    \item \textbf{Filtered (Quality-Focused):} We hypothesize that verbose, detailed answers contribute more to the model's reasoning capabilities than short, factual snippets. We identified the median answer length of the dataset and filtered out all samples below this threshold. This process reduced the dataset size by approximately 50\%, retaining only the ``high-density'' information samples.
+\end{enumerate}
+
+\subsection{Model Architectures}
+We selected two state-of-the-art architectures to evaluate our fine-tuning pipeline.
+
+\textbf{Qwen2.5-7B-Instruct} \citep{qwen25}: A highly capable 7-billion parameter model that utilizes SwiGLU activations, Rotary Positional Embeddings (RoPE), and Grouped Query Attention (GQA) for efficient inference. Its pre-training corpus includes extensive multilingual and code data, which often correlates with stronger reasoning abilities.
+
+\textbf{Gemma-2-9b-it} \citep{gemma2team2024gemma}: A 9-billion parameter model from Google DeepMind. It features a unique architecture with sliding window attention interlaced with global attention layers and logit soft-capping to maintain training stability. Its slightly larger size and distinct pre-training recipe provide a valuable point of comparison.
+
+\textbf{BioMistral-7B} \citep{labrak2024biomistral}: Included as a specialized baseline. This model corresponds to a Mistral-7B base continually pre-trained on the PubMed Central Open Access subset. It represents the traditional ``domain-adaptive pre-training'' approach.
+
+\subsection{Fine-Tuning Setup}
+All models were trained using LoRA. Key hyperparameters included:
+\begin{itemize}
+    \item \textbf{LoRA Rank/Alpha:} $r=64, \alpha=16$.
+    \item \textbf{Target Modules:} We compare two configurations:
+    \begin{itemize}
+        \item \textit{Full Linear:} Investigating all linear layers including \texttt{q\_proj}, \texttt{k\_proj}, \texttt{v\_proj}, \texttt{o\_proj}, \texttt{gate\_proj}, \texttt{up\_proj}, and \texttt{down\_proj}.
+        \item \textit{Minimal:} Focusing solely on attention components \texttt{q\_proj} and \texttt{v\_proj}.
+    \end{itemize}
+    \item \textbf{Optimization:} AdamW optimizer, cosine learning rate schedule, learning rate $2e^{-4}$, batch size 16 (via gradient accumulation), trained for 3 epochs. We maximize the standard Causal Language Modeling (CLM) objective, utilizing Cross-Entropy loss on the predicted next token.
+    \item \textbf{NEFTune:} Noise alpha set to 5.0 for specific experiments.
+\end{itemize}
+
+\subsection{Mathematical Formulation}
+
+\textbf{Low-Rank Adaptation (LoRA).} 
+Standard fine-tuning updates all parameters $W \in \mathbb{R}^{d \times k}$. LoRA keeps $W$ frozen and optimizes a low-rank increment $\Delta W = B A$, where $B \in \mathbb{R}^{d \times r}$ and $A \in \mathbb{R}^{r \times k}$ with rank $r \ll \min(d, k)$. The forward pass becomes:
+\begin{equation}
+h = W x + \Delta W x = W x + B A x
+\end{equation}
+where $A$ is initialized with Gaussian random values and $B$ with zeros, ensuring training starts equivalent to the base model. This significantly reduces GPU memory requirements by avoiding optimization of the optimizer states for the dense $W$.
+
+\textbf{Noisy Embedding Fine-Tuning (NEFTune).}
+To improve generalization, NEFTune injects noise into the embedding vectors during training. Given an input token sequence $x_1, \dots, x_n$ and their corresponding embeddings $e_1, \dots, e_n$, NEFTune perturbs each embedding vector $e_i$ by adding a noise vector $\epsilon$:
+\begin{equation}
+\tilde{e}_i = e_i + \epsilon, \quad \epsilon \sim \text{Uniform}(-\alpha L / \sqrt{d}, \alpha L / \sqrt{d})
+\end{equation}
+where $L$ is a scaling factor usually based on sequence length statistics, $d$ is the embedding dimension, and $\alpha$ is a tunable hyperparameter (set to 5.0 in our experiments). This noise forces the model to rely less on specific token artifacts and more on the semantic context.
+
+\section{Experiments and Analysis}
+
+\subsection{Main Results}
+
+We evaluated model performance using ROUGE scores (ROUGE-1, ROUGE-2, ROUGE-L) to measure the overlap between generated responses and ground truth medical answers. Table \ref{tab:main_results} presents the comprehensive results.
+
+\begin{table}[H]
+\caption{Comparison of ROUGE-1, ROUGE-2, and ROUGE-L scores across all experiments.}
+\label{tab:main_results}
+\begin{center}
+\begin{tabular}{llccc}
+\toprule
+\textbf{Model Family} & \textbf{Experiment} & \textbf{R-1} & \textbf{R-2} & \textbf{R-L} \\
+\midrule
+\multicolumn{1}{l}{\textbf{Baseline}} & BioMistral-7B (Zero-shot) & 0.2971 & 0.0845 & 0.1793 \\
+\midrule
+\multicolumn{1}{l}{\textbf{Qwen2.5-7B}} & Base Model & 0.3473 & 0.0967 & 0.1933 \\
+ & \textbf{Baseline (Standard SFT)} & \textbf{0.5168} & \textbf{0.3179} & \textbf{0.3815} \\
+ & Exp 2: Data Augmented & 0.4895 & 0.2830 & 0.3534 \\
+ & Exp 3: Data Filtered & 0.4350 & 0.2331 & 0.2926 \\
+ & Exp 4: NEFTune & 0.4918 & 0.2861 & 0.3656 \\
+ & Exp 5: Minimal LoRA & 0.4435 & 0.2435 & 0.3200 \\
+\midrule
+\multicolumn{1}{l}{\textbf{Gemma-2-9b}} & Base Model & 0.2751 & 0.0652 & 0.1616 \\
+ & Baseline (Standard SFT) & 0.4653 & 0.2864 & 0.3580 \\
+ & Exp 2: Data Augmented & 0.4776 & 0.2868 & 0.3578 \\
+ & Exp 3: Data Filtered & 0.4188 & 0.2359 & 0.2981 \\
+ & \textbf{Exp 4: NEFTune} & \textbf{0.4999} & \textbf{0.3019} & \textbf{0.3747} \\
+ & Exp 5: Minimal LoRA & 0.4204 & 0.2410 & 0.3135 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{table}
+
+\textbf{Visual Comparison.} Figure \ref{fig:rouge_comparison} illustrates the performance gap across different experiments.
+
+\begin{figure}[h]
+\begin{center}
+\includegraphics[width=0.9\linewidth]{figures/rouge_comparison.png}
+\end{center}
+\caption{ROUGE-1 Score Comparison. Fine-tuned models consistently outperform the BioMistral benchmark. Qwen2.5 shows highest peak performance, while Gemma benefits significantly from NEFTune.}
+\label{fig:rouge_comparison}
+\end{figure}
+
+\subsection{Analysis}
+
+\textbf{General vs. Specialized Base Models.} 
+A key finding is that the domain-specific \textbf{BioMistral-7B} model achieved a ROUGE-1 of only 0.2971 in the zero-shot setting. In contrast, even the vanilla fine-tuned instruction models achieved scores 0.46. This suggests that for application-specific tasks like QA, the instruction-following capability of the base model is paramount. Qwen2.5, having undergone extensive instruction tuning on diverse data, likely transfers this ``chat ability'' to the medical domain more effectively than BioMistral, which focuses on medical knowledge representation but may lack the conversational refinement required for the specific MedQuad format.
+
+\textbf{The ``Quality vs. Quantity'' Trade-off.}
+Our ``Filtered'' experiment, which reduced the dataset size by approximately 50\% by removing shorter answers, resulted in a consistent performance drop across both architectures (Qwen: 0.5168 $\to$ 0.4350; Gemma: 0.4653 $\to$ 0.4188). This challenges the simple heuristic that ``longer is better.'' In the medical domain, brevity can be valid (e.g., ``Yes, this drug causes drowsiness.''). Removing these short samples likely reduced the model's exposure to certain medical sub-topics, hurting its generalization. This suggests that for datasets of this scale ($\approx$16k), maintaining coverage is more critical than aggressive filtering.
+
+\textbf{Regularization Effects of NEFTune.}
+We observed a distinct architectural preference regarding NEFTune. For \textbf{Qwen2.5-7B}, adding noise slightly degraded performance. However, for \textbf{Gemma-2-9b}, NEFTune was transformative, boosting ROUGE-1 by nearly 3.5 points (0.4653 $\to$ 0.4999) and achieving parity with the best Qwen model. 
+We hypothesize that the larger Gemma-2 model (9B parameters) is more prone to overfitting on the relatively small MedQuad dataset. The embedding noise introduced by NEFTune acts as an effective regularizer, preventing the model from memorizing exact training phrasing and improving its ability to generate robust responses.
+
+\textbf{Training Dynamics.}
+Figure \ref{fig:training_loss} shows the training loss curves for Qwen2.5 and Gemma-2 (Standard SFT). Both models show rapid convergence within the first epoch (approx. 200 steps), indicating that the domain adaptation process is primarily about ``surface alignment'' (learning the style) rather than deep knowledge acquisition, which further supports our efficiency hypothesis.
+
+\begin{figure}[h]
+\begin{center}
+\includegraphics[width=0.48\linewidth]{figures/qwen_training_loss.png}
+\includegraphics[width=0.48\linewidth]{figures/gemma_training_loss.png}
+\end{center}
+\caption{Training Loss trajectories for Qwen2.5 (Left) and Gemma-2 (Right). Both models exhibit stable convergence, with Gemma showing slightly higher variance in the final stages.}
+\label{fig:training_loss}
+\end{figure}
+
+\section{Conclusion}
+This work demonstrates that high-quality medical Question Answering systems can be democratized using consumer-grade hardware. We indicate that general-purpose Instruct models (specifically Qwen2.5 and Gemma-2), when fine-tuned with parameter-efficient methods like LoRA, significantly outperform specialized but smaller medical baselines like BioMistral in conversational tasks. Furthermore, we identify important nuances in fine-tuning strategies: aggressive data filtering can be detrimental in low-data regimes, while noisy embedding regularization (NEFTune) proves critical for stabilizing larger models like Gemma-2. Future work will investigate the efficacy of these methods on multi-turn clinical dialogue and explore the limits of quantization (4-bit vs 8-bit) on performance.
+
+\textbf{Data Quality vs. Quantity.}
+Our ``Filtered'' experiment, which reduced the dataset to ``high-quality'' samples, actually hurt performance across the board. This indicates that at the scale of 10k-20k samples, data diversity and volume are more critical than strict quality filtering. The ``Standard'' set likely covers a broader range of medical topics that the filtered set missed.
+
+\textbf{Training Dynamics.}
+We monitored the training loss for both models. As seen in Figure \ref{fig:qwen_loss}, Qwen converged stably.
+
+\begin{figure}[H]
+\begin{center}
+%\framebox[4.0in]{$\;$}
+\includegraphics[width=0.8\linewidth]{figures/qwen_training_loss.png}
+\end{center}
+\caption{Training Loss for Qwen2.5 experiments. The Minimal LoRA (green) shows higher loss, indicating reduced capacity, while NEFTune (red) shows slightly higher loss due to noise injection, which is expected.}
+\label{fig:qwen_loss}
+\end{figure}
+
+\section{Conclusion and Reflection}
+
+This study demonstrates that fine-tuning general-purpose instruction-tuned LLMs is a highly effective strategy for creating medical QA assistants. A Qwen2.5-7B model fine-tuned on just 16k medical pairs significantly outperforms specialized models like BioMistral. Our findings highlight the importance of model selection and the model-dependent efficacy of regularization techniques like NEFTune.
+
+\textbf{Reflection.} While our results are promising, several limitations remain. First, our evaluation relies solely on ROUGE scores, which, despite being standard, may not fully capture factual accuracy or medical safety compared to human evaluation. Second, while NEFTune proved effective for Gemma, its hyperparameter sensitivity requires further investigation. Future work should integrate automated fact-checking pipelines and explore alignment techniques like Direct Preference Optimization (DPO) to better align model outputs with medical guidelines.
+
+\bibliography{iclr2025_conference}
+\bibliographystyle{iclr2025_conference}
+
+\end{document}
